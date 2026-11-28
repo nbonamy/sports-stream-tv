@@ -8,6 +8,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.test.platform.app.InstrumentationRegistry
@@ -63,9 +64,32 @@ class LivePlaybackTests {
                 "getPlayWhenReady" -> playing
                 "seekToDefaultPosition" -> { actions += "seek"; position = target; null }
                 "play" -> { actions += "play"; playing = true; null }
+                "prepare" -> { actions += "prepare"; null }
                 else -> error("Unexpected player call: ${method.name}")
             }
         } as Player
+    }
+
+    @Test fun behindLiveWindowRecoveryPreparesAtTheLivePositionWithoutResumingPausedPlayback() {
+        val playback = Playback().apply { playing = false; position = 200_000 }
+        assertTrue(LivePlayback.recoverBehindLiveWindow(playback.player, PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+            playback.actions += "reconnecting"
+        })
+        assertEquals(listOf("reconnecting", "seek", "prepare"), playback.actions)
+        assertFalse(playback.playing)
+        assertEquals(240_000L, playback.position)
+    }
+
+    @Test fun otherErrorsAndUnavailableLiveSeeksUseTheResolutionFallback() {
+        val playback = Playback()
+        assertFalse(LivePlayback.recoverBehindLiveWindow(playback.player, PlaybackException.ERROR_CODE_IO_UNSPECIFIED) {
+            fail("Unrelated error triggered live-window recovery")
+        })
+        playback.canSeek = false
+        assertFalse(LivePlayback.recoverBehindLiveWindow(playback.player, PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+            fail("Unavailable seek triggered live-window recovery")
+        })
+        assertTrue(playback.actions.isEmpty())
     }
 
     @Test fun liveUsesTheProviderTargetAndReturnsToItAfterPausing() {

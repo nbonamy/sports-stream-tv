@@ -1,0 +1,6 @@
+{
+  "pageUrl": "https://player.test/channel",
+  "manifestUrl": "https://media.test/live/channel.m3u8?token=fixture",
+  "html": "<script>const config = {streamUrl: \"https://media.test/live/channel.m3u8?token=fixture\", channelSlug: \"channel\", tokenExpiresIn: 300};</script>",
+  "lifetimeSeconds": 300
+}

@@ -1,7 +1,7 @@
 # Channel support
 
 Sports reads channel listings from FSL, discovers the selected embedded player,
-extracts its HLS configuration, and passes it to the platform player. Support depends
+extracts its HLS or DASH configuration, and passes it to the platform player. Support depends
 on the configuration format in the page; iframe and CDN hostnames can change.
 
 The code map below names the Kotlin implementation under `android/`. Electron and
@@ -21,19 +21,18 @@ Platform behavior and additional support details are documented in
 3. **Run a targeted probe.** From `android/`:
 
    ```sh
-   ./gradlew :core:probe --args=https://freestreams-live1h.pk/tennis-channel/ --console=plain
+   ./gradlew :core:probe --args="https://freestreams-live1h.pk/tennis-channel/ 1" --console=plain
    ```
 
-   The probe discovers alternatives and stops at the first playable one. Read its
-   numbered result: success on stream 2 says nothing about stream 1. It has no
-   stream-number argument. Passing an alternative's URL isolates it only if that
-   page's chain exposes no other numbered choices. For an exact selection, call
-   `StreamResolver.resolve()` with the selected `StreamLink` in a fixture or local
-   diagnostic harness, bypassing `streams()`.
+   Pass the channel URL and a one-based stream number to check that selection.
+   With the number omitted, the probe discovers alternatives and tries them in order.
+   For HLS it checks the manifest and samples a media segment. For DASH it checks
+   the manifest and reports whether ClearKey is configured. Verify video playback
+   on the device or emulator.
 4. **Trace the document chain.** Follow the channel page, selected numbered wrapper,
    nested iframes, and final player configuration. Use `PageClient.USER_AGENT` and
    the referring page's URL for each document request. Identify the expression or
-   configuration that supplies the HLS URL, including any decoding steps. Separate
+   configuration that supplies the manifest URL, including any decoding steps. Separate
    player requests from advertising scripts and unrelated browser errors.
 5. **Locate the failing stage.** Use the table below to choose the code to change.
    If a supported configuration is never reached, inspect iframe visibility,
@@ -43,7 +42,7 @@ Platform behavior and additional support details are documented in
 | --- | --- |
 | Listing or stream option is missing | Provider HTML and listing/numbered-link parsing |
 | Final player page is never reached | Iframe extraction/ranking, dynamically constructed embeds, destination policy, redirects |
-| Player page loads but no HLS URL is extracted | Supported configuration shapes, encoding, and rotating identifiers |
+| Player page loads but no manifest URL is extracted | Supported configuration shapes, encoding, and rotating identifiers |
 | Playlist, key, or segment returns an HTTP error | Fresh URL, full User-Agent, Referer, Origin, expiry, and provider availability |
 | HTTP media probe succeeds but Android playback fails | Media3 error code, Android parser behavior, selected tracks/codecs, and device clock |
 | Playback starts and later fails | Signed URL expiry, renewal, network interruption, and bounded recovery |
@@ -122,7 +121,7 @@ Android files are under `android/app/src/main/java/fr/bonamy/sports/`.
 | `PlayerPageParser.nextPages()`, `PlayerEmbeds.kt` | Rank iframe candidates and derive supported dynamic embeds |
 | `PlayerPageParser.playlist()` | Extract supported configurations and validate HTTPS `.m3u8` URLs |
 | `IndexedPlaylistParser.kt`, `BarecropConfigParser.kt` | Decode individual encoded configuration formats |
-| `StreamResolver.resolve()` / `walk()` | Traverse the selected embed chain, check HLS, return `ResolvedStream` |
+| `StreamResolver.resolve()` / `walk()` | Traverse the selected embed chain, check the manifest, return `ResolvedStream` |
 | `PageClient.kt`, `PlayerDestination.kt` | Cancellable HTTP, request/size limits, public HTTPS destination policy |
 | `MainActivity.kt` | Media3 configuration, selection, lifecycle, renewal, recovery |
 | `PlayerChrome.kt`, `LivePlayback.kt`, `RetainedVideoFrame.kt` | Player UI, live seeking, retained frame during reconnection |
@@ -154,7 +153,8 @@ full-page Referer even when playback configuration is already present in the HTM
 establish playback requirements independently from inspection requirements.
 
 Store stable channel-page URLs and resolve media URLs afresh. The resolver reads
-an `expires` query parameter and the app schedules renewal from it. Additional
+an `expires` query parameter, or an `e` timestamp paired with an `st`
+signature, and the app schedules renewal from it. Additional
 expiry formats need explicit parsing and fixtures. Preserve coroutine cancellation
 so a previous channel's resolution cannot replace the current selection.
 
@@ -174,6 +174,14 @@ function only returns a declared array at a declared initial integer index.
 The app uses that initial entry and does not execute the website's automatic
 fallback logic or switch the user's numbered stream.
 
+### Binary player responses
+
+For the portal player, both cores submit the selected embed route as a bounded
+binary request. They authenticate and decode the returned playlist URL using
+the response key, then validate the HLS manifest. The shared
+[`portal-player-case.json`](../contracts/streams/portal-player-case.json) fixture
+covers the request bytes, response decoding, and media headers.
+
 ### Image-wrapped video segments
 
 Some players bind `file` to a literal URL variable and deliver MPEG-TS segments
@@ -188,6 +196,10 @@ Android's `SegmentDataSource` wraps Media3 media requests and delegates decoding
 `MediaSegments.kt`; manifests and keys retain the normal data source. Encoded input,
 expanded pixels, and decoded segments are bounded to 32 MiB. Unknown envelopes,
 malformed data, unsupported PNG layouts, and oversized expansions fail explicitly.
+
+Some HLS sources wrap MPEG-TS packets in a one-pixel lossless WebP container. Both
+cores verify the wrapper sizes and packet boundaries before passing the payload to
+the player.
 
 ### Playback contract
 
@@ -204,7 +216,7 @@ not an allowlist or a guarantee that every stream on a domain works.
 
 | Format | Recognition and extraction |
 | --- | --- |
-| Direct HLS value | Quoted `source`, `file`, or `src`; unescape slashes/entities and validate HTTPS with a `.m3u8` path. |
+| Direct HLS value | Quoted `source`, `file`, `src`, or `streamUrl`; unescape slashes/entities and validate HTTPS with a `.m3u8` path. A tokenized `streamUrl` can declare its lifetime with `tokenExpiresIn` in the channel configuration. |
 | Literal source variable | `source: variableName` plus its literal `var`/`let`/`const` URL declaration. Require both; an unused URL or executable concatenation is insufficient. Used by la18hd/Win Sports. |
 | Indexed literal array | `source`, `file`, or `src` selects one exact index from a declared JSON string array. Require a literal index and use only that entry; never try alternatives. Used by in-stream/Giants. |
 | Joined string arrays | Inspected `return([...].join("") + ...)` expression. Supported suffixes are declared string-array joins and a named DOM element's contents. Reject unknown expressions. |

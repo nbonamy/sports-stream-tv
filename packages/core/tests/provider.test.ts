@@ -1,12 +1,31 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { decodePortalMedia } from "../src/portal-player";
 import { barecrop, indexed, playlist } from "../src/decoders";
 import { nextPages, streamOptions, resolve, discover } from "../src/resolver";
 import { destination, publicAddress } from "../src/destination";
 import { getEvents, parseCatalog, parseCountries } from "../src/catalog";
 import { sports, channelsFor, countdown, section } from "../src/model";
 import { PROVIDER_BASE, USER_AGENT } from "../src/provider";
+
+test("HLS config supplies a relative expiry for its selected manifest", async () => {
+  const fixture = JSON.parse(readFileSync(new URL("../../../contracts/streams/relative-expiry-case.json", import.meta.url), "utf8"));
+  const { pageUrl, manifestUrl, html, lifetimeSeconds } = fixture;
+  const requests: string[] = [];
+  const started = Date.now();
+  const stream = await resolve({ label: "Stream 1", url: pageUrl }, undefined, async (url, headers) => {
+    requests.push(url);
+    if (url === pageUrl) return { url, body: html };
+    assert.equal(url, manifestUrl);
+    assert.equal(headers.Referer, "https://player.test/");
+    assert.equal(headers.Origin, "https://player.test");
+    return { url, body: "#EXTM3U\n#EXTINF:6,\nsegment.ts" };
+  });
+  const lifetime = lifetimeSeconds * 1000;
+  assert.ok(stream.expiresAt && stream.expiresAt >= started + lifetime && stream.expiresAt <= Date.now() + lifetime);
+  assert.deepEqual(requests, [pageUrl, manifestUrl]);
+});
 
 type PlaylistContract = {
   version: number;
@@ -21,6 +40,65 @@ const playlistContract = JSON.parse(
 ) as PlaylistContract;
 
 const media = "https://cdn.example.test/live/channel.m3u8?expires=2000000000";
+
+test("form player posts the selected payload and resolves DASH ClearKey data", async () => {
+  const fixture = JSON.parse(readFileSync(new URL("../../../contracts/streams/form-player-case.json", import.meta.url), "utf8"));
+  const calls: { url: string; headers: Record<string, string>; options?: unknown }[] = [];
+  const result = await resolve({ label: "Stream 2", url: fixture.selectedUrl }, undefined,
+    async (url, headers = {}, _signal, ...extra: unknown[]) => {
+      calls.push({ url, headers, options: extra[0] });
+      assert.ok(fixture.pages[url], "Unexpected request");
+      return { url, body: fixture.pages[url] };
+    });
+  assert.deepEqual(calls.map(c => c.url), fixture.expectedRequests);
+  assert.deepEqual(calls[2].options, { method: "POST", body: new URLSearchParams({ payload: btoa(JSON.stringify(fixture.payload)) }).toString() });
+  assert.equal(calls[2].headers.Referer, "https://wrapper.test/");
+  assert.equal(calls[2].headers.Origin, "https://wrapper.test");
+  assert.equal(calls[2].headers["Content-Type"], "application/x-www-form-urlencoded");
+  assert.deepEqual(result, { url: fixture.expectedRequests[3], headers: { Referer: "https://player.test/", Origin: "https://player.test", "User-Agent": USER_AGENT }, expiresAt: null, format: "dash", clearKeys: fixture.expectedKeys });
+});
+
+test("form player rejects unsafe, changed, and incomplete shared cases", async () => {
+  const fixture = JSON.parse(readFileSync(new URL("../../../contracts/streams/form-player-case.json", import.meta.url), "utf8"));
+  for (const rejection of fixture.rejections) {
+    const pages = { ...fixture.pages };
+    const changed = fixture.expectedRequests[rejection.pageIndex];
+    pages[changed] = pages[changed].replace(rejection.find, rejection.replacement);
+    const calls: string[] = [];
+    await assert.rejects(resolve({ label: "Stream 2", url: fixture.selectedUrl }, undefined, async url => {
+      calls.push(url);
+      assert.ok(pages[url], "Unexpected request");
+      return { url, body: pages[url] };
+    }), /Stream unavailable/, rejection.name);
+    assert.deepEqual(calls, fixture.expectedRequests.slice(0, rejection.requestCount), rejection.name);
+  }
+});
+
+test("Canal stream 1 retries only its published same-media CDN mirror", async () => {
+  const fixtures = JSON.parse(readFileSync(new URL("../../../contracts/streams/mirror-cases.json", import.meta.url), "utf8"));
+  for (const fixture of fixtures.cases) {
+    const selected = "https://wrapper.test/stream-one";
+    const player = "https://player.test/channel";
+    const calls: string[] = [];
+    const result = resolve({ label: "Stream 1", url: selected }, undefined, async (url, headers = {}) => {
+      calls.push(url);
+      if (url === selected) return { url, body: `<a href="/stream-two">Stream 2</a><iframe src="${player}"></iframe>` };
+      if (url === player) return { url, body: fixture.html };
+      assert.equal(headers.Referer, "https://player.test/");
+      assert.equal(headers.Origin, "https://player.test");
+      if (url === fixture.expected[0]) throw new Error("Connection timed out");
+      assert.equal(url, fixture.expected[1], "Unexpected mirror request");
+      return { url, body: "#EXTM3U\n#EXTINF:6,\nsegment.ts" };
+    });
+    if (fixture.expected.length > 1) {
+      const stream = await result;
+      assert.equal(stream.url, fixture.expected[1]);
+      assert.equal(stream.expiresAt, fixture.expiry ?? null);
+    }
+    else await assert.rejects(result, /Stream unavailable/);
+    assert.deepEqual(calls, [selected, player, ...fixture.expected], fixture.name);
+  }
+});
 
 test("shared playlist extraction contract", () => {
   assert.equal(playlistContract.version, 1);
@@ -660,4 +738,34 @@ test("dynamic player rejects unsafe or incomplete shared session cases", async (
       rejection.name,
     );
   }
+});
+
+test("portal resolves the selected feed using the shared binary fixture", async () => {
+  const fixture = JSON.parse(readFileSync(new URL("../../../contracts/streams/portal-player-case.json", import.meta.url), "utf8"));
+  const calls: string[] = [];
+  const result = await resolve({ label: "Stream 1", url: fixture.pageUrl }, undefined,
+    async (url, headers, _signal, form) => {
+      calls.push(url);
+      if (url === fixture.pageUrl) return { url, body: fixture.html };
+      if (url === fixture.endpoint) {
+        assert.deepEqual(form, { method: "POST", body: fixture.requestBase64, encoding: "base64" });
+        assert.equal(headers?.["Content-Type"], "application/octet-stream");
+        return { url, body: "", bytes: Buffer.from(fixture.responseBase64, "base64"), island: fixture.key };
+      }
+      assert.equal(url, fixture.expectedUrl);
+      assert.equal(headers?.Referer, "https://portal.test/");
+      return { url, body: "#EXTM3U" };
+    });
+  assert.deepEqual(calls, [fixture.pageUrl, fixture.endpoint, fixture.expectedUrl]);
+  assert.equal(result.url, fixture.expectedUrl);
+});
+
+test("portal rejects altered ciphertext and incomplete binary fields", () => {
+  const fixture = JSON.parse(readFileSync(new URL("../../../contracts/streams/portal-player-case.json", import.meta.url), "utf8"));
+  const response = Buffer.from(fixture.responseBase64, "base64");
+  const altered = Buffer.from(response);
+  altered[10] ^= 1;
+  for (const bytes of [altered, response.subarray(0, 3), Buffer.concat([response, response])])
+    assert.throws(() => decodePortalMedia(bytes, fixture.key));
+  assert.throws(() => decodePortalMedia(response, "x".repeat(32)));
 });

@@ -1,0 +1,87 @@
+{
+  "selectedUrl": "https://catalog.test/psg-two",
+  "wrapper": "https://wrapper.test/match-two",
+  "playerUrl": "https://player.test/vimpl/football",
+  "payload": {
+    "pid": "fixture-match",
+    "vimg": "2",
+    "player": "jw",
+    "csrf": "fixture+csrf",
+    "csrf_ip": "fixture-ip",
+    "expires": "2000000000",
+    "sec_hash": "fixture-hash"
+  },
+  "pages": {
+    "https://catalog.test/psg-two": "<a href=\"/psg-one\">Stream 1</a><a href=\"/psg-two\">Stream 2</a><iframe allowfullscreen src=\"https://wrapper.test/match-two\"></iframe>",
+    "https://wrapper.test/match-two": "<div class=\"ratio\"></div><script src=\"https://static.test/scripts/v2/embedv4.min.js\" data-pldm=\"player.test\" data-pid=\"fixture-match\" data-play=\"2\" data-player=\"jw\" data-gc=\"football\" data-fallback-domains=\"other.test\"></script><script>const siteConfig={\"csrf\":\"fixture+csrf\",\"csrf_ip\":\"fixture-ip\",\"sec_expires\":\"2000000000\",\"sec_hash\":\"fixture-hash\"};</script>",
+    "https://player.test/vimpl/football": "<script>window.STUDY_CONFIG={\"source\":{\"dash\":\"https://media.test/live/manifest.mpd\",\"drm\":{\"clearkey\":[{\"kid\":\"00112233445566778899aabbccddeeff\",\"key\":\"ffeeddccbbaa99887766554433221100\"}]}},\"headers\":{},\"additionalMediaOrigins\":[]}; StudyPlayer.mount(\"#study-video\",window.STUDY_CONFIG);</script>",
+    "https://media.test/live/manifest.mpd": "<?xml version=\"1.0\"?><MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"dynamic\"><Period><AdaptationSet mimeType=\"video/mp4\"><Representation id=\"video\"><SegmentTemplate media=\"part-$Number$.m4s\" initialization=\"init.mp4\"/></Representation></AdaptationSet></Period></MPD>"
+  },
+  "expectedRequests": [
+    "https://catalog.test/psg-two",
+    "https://wrapper.test/match-two",
+    "https://player.test/vimpl/football",
+    "https://media.test/live/manifest.mpd"
+  ],
+  "expectedKeys": {
+    "00112233445566778899aabbccddeeff": "ffeeddccbbaa99887766554433221100"
+  },
+  "rejections": [
+    {
+      "name": "private form target",
+      "pageIndex": 1,
+      "find": "player.test",
+      "replacement": "127.0.0.1",
+      "requestCount": 2
+    },
+    {
+      "name": "unknown loader version",
+      "pageIndex": 1,
+      "find": "embedv4.min.js",
+      "replacement": "embedv9.min.js",
+      "requestCount": 2
+    },
+    {
+      "name": "missing form token",
+      "pageIndex": 1,
+      "find": "\"csrf\":\"fixture+csrf\"",
+      "replacement": "\"csrf\":null",
+      "requestCount": 2
+    },
+    {
+      "name": "invalid key bytes",
+      "pageIndex": 2,
+      "find": "ffeeddccbbaa99887766554433221100",
+      "replacement": "not-a-key",
+      "requestCount": 3
+    },
+    {
+      "name": "private media target",
+      "pageIndex": 2,
+      "find": "media.test",
+      "replacement": "127.0.0.1",
+      "requestCount": 3
+    },
+    {
+      "name": "unknown DRM",
+      "pageIndex": 2,
+      "find": "\"clearkey\"",
+      "replacement": "\"widevine\"",
+      "requestCount": 3
+    },
+    {
+      "name": "executable configuration",
+      "pageIndex": 2,
+      "find": "window.STUDY_CONFIG={",
+      "replacement": "window.STUDY_CONFIG=run({",
+      "requestCount": 3
+    },
+    {
+      "name": "non-DASH manifest",
+      "pageIndex": 3,
+      "find": "<?xml version=\"1.0\"?><MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"dynamic\"><Period><AdaptationSet mimeType=\"video/mp4\"><Representation id=\"video\"><SegmentTemplate media=\"part-$Number$.m4s\" initialization=\"init.mp4\"/></Representation></AdaptationSet></Period></MPD>",
+      "replacement": "<html>Unavailable</html>",
+      "requestCount": 4
+    }
+  ]
+}

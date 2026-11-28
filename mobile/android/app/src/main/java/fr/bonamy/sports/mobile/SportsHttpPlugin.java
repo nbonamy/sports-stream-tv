@@ -44,8 +44,10 @@ public class SportsHttpPlugin extends Plugin {
         String id = call.getString("id"), url = call.getString("url");
         Integer limit = call.getInt("limit");
         JSObject headers = call.getObject("headers");
+        String method = call.getString("method", "GET"), form = call.getString("body");
         if (id == null || id.length() > 100 || url == null || url.length() > 16384 || limit == null ||
-            limit < 1 || limit > 33554432 || headers == null || pending.size() >= 64) {
+            limit < 1 || limit > 33554432 || headers == null || pending.size() >= 64 ||
+            !(method.equals("GET") && form == null || method.equals("POST") && form != null && form.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 65536)) {
             call.reject("Invalid request"); return;
         }
         try {
@@ -53,6 +55,13 @@ public class SportsHttpPlugin extends Plugin {
             if (!builder.build().url().isHttps()) throw new IOException();
             Iterator<String> names = headers.keys();
             while (names.hasNext()) { String name = names.next(); builder.header(name, headers.getString(name)); }
+            if (method.equals("POST")) {
+                if ("base64".equals(call.getString("encoding"))) {
+                    builder.post(RequestBody.create(MediaType.get("application/octet-stream"), Base64.decode(form, Base64.DEFAULT)));
+                } else {
+                    builder.post(RequestBody.create(MediaType.get("application/x-www-form-urlencoded"), form));
+                }
+            }
             Call request = client.newCall(builder.build());
             if (pending.putIfAbsent(id, request) != null) { call.reject("Invalid request"); return; }
             request.enqueue(new Callback() {
@@ -80,6 +89,7 @@ public class SportsHttpPlugin extends Plugin {
                         JSObject result = new JSObject();
                         result.put("url", response.request().url().toString());
                         result.put("status", response.code());
+                        result.put("island", response.header("island"));
                         result.put("data", Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP));
                         call.resolve(result);
                     } catch (Exception error) { call.reject("Source unavailable"); }

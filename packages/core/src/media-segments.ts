@@ -3,6 +3,25 @@
 const LIMIT = 32 * 1024 * 1024;
 const PNG = [137, 80, 78, 71, 13, 10, 26, 10];
 const invalid = () => new Error("Unsupported media segment");
+const WEBP_PREFIX = [47, 0, 0, 0, 16, 7, 16, 17, 17, 136, 136, 254, 7];
+
+function unwrapWebp(bytes: Uint8Array): Uint8Array | undefined {
+  const tag = (start: number, value: string) =>
+    Array.from(value).every((c, i) => bytes[start + i] === c.charCodeAt(0));
+  if (!tag(0, "RIFF") || !tag(8, "WEBPVP8L") ||
+      !WEBP_PREFIX.every((value, i) => bytes[20 + i] === value)) return;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const chunkSize = view.getUint32(16, true);
+  const end = 20 + chunkSize;
+  const length = end - 33;
+  if (bytes.length > LIMIT || view.getUint32(4, true) !== bytes.length - 8 ||
+      end + (chunkSize & 1) !== bytes.length ||
+      ((chunkSize & 1) && bytes[end] !== 0) ||
+      length < 3 * 188 || length % 188) throw invalid();
+  for (let offset = 33; offset < end; offset += 188)
+    if (bytes[offset] !== 0x47) throw invalid();
+  return bytes.subarray(33, end);
+}
 
 async function inflate(
   bytes: Uint8Array,
@@ -49,7 +68,7 @@ export async function decodeMediaSegment(
   signal?: AbortSignal,
 ): Promise<Uint8Array> {
   signal?.throwIfAborted();
-  if (!PNG.every((v, i) => bytes[i] === v)) return bytes;
+  if (!PNG.every((v, i) => bytes[i] === v)) return unwrapWebp(bytes) ?? bytes;
   if (bytes.length > LIMIT) throw invalid();
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let width = 0,

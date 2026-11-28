@@ -8,12 +8,13 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-data class Page(val url: String, val body: String)
-class SourceUnavailable(message: String) : IOException(message)
+data class Page(val url: String, val body: String, val headers: Map<String, String> = emptyMap(),
+    val bytes: ByteArray = body.toByteArray(Charsets.UTF_8))
+class SourceUnavailable(message: String, val browserPlayer: BrowserPlayer? = null) : IOException(message)
 
-class PageClient(private val client: OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(10, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS)
-    .callTimeout(18, TimeUnit.SECONDS).build()) {
+class PageClient(private val client: OkHttpClient) {
+    constructor() : this(OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS).callTimeout(18, TimeUnit.SECONDS).build())
     private val playerClient by lazy {
         client.newBuilder().followSslRedirects(false).dns(object : Dns {
             override fun lookup(hostname: String) = client.dns.lookup(hostname).also { addresses ->
@@ -33,9 +34,19 @@ class PageClient(private val client: OkHttpClient = OkHttpClient.Builder()
         return request(playerClient, url, headers)
     }
 
-    private suspend fun request(client: OkHttpClient, url: String, headers: Map<String, String>): Page = suspendCancellableCoroutine { continuation ->
+    suspend fun postPlayerPage(url: String, headers: Map<String, String>, form: FormBody): Page {
+        if (!PlayerDestination.accepts(url) || form.contentLength() > 65536) throw SourceUnavailable("Invalid player request.")
+        return request(playerClient, url, headers, form)
+    }
+
+    suspend fun postPlayerBytes(url: String, headers: Map<String, String>, body: RequestBody): Page {
+        if (!PlayerDestination.accepts(url) || body.contentLength() !in 0..65536) throw SourceUnavailable("Invalid player request.")
+        return request(playerClient, url, headers, body)
+    }
+
+    private suspend fun request(client: OkHttpClient, url: String, headers: Map<String, String>, form: RequestBody? = null): Page = suspendCancellableCoroutine { continuation ->
         val request = Request.Builder().url(url).header("User-Agent", USER_AGENT)
-            .apply { headers.forEach { (key, value) -> header(key, value) } }.build()
+            .apply { headers.forEach { (key, value) -> header(key, value) }; form?.let { post(it) } }.build()
         val call = client.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
@@ -50,7 +61,9 @@ class PageClient(private val client: OkHttpClient = OkHttpClient.Builder()
                         val limit = 2L * 1024 * 1024
                         source.request(limit + 1)
                         if (source.buffer.size > limit) throw SourceUnavailable("Unexpected response from provider.")
-                        Page(it.request.url.toString(), source.readUtf8())
+                        val bytes = source.readByteArray()
+                        Page(it.request.url.toString(), String(bytes, Charsets.UTF_8),
+                            it.headers.toMultimap().mapKeys { entry -> entry.key.lowercase() }.mapValues { entry -> entry.value.last() }, bytes)
                     }
                     if (continuation.isActive) continuation.resume(page)
                 } catch (e: Exception) {
@@ -59,5 +72,13 @@ class PageClient(private val client: OkHttpClient = OkHttpClient.Builder()
             }
         })
     }
-    companion object { const val USER_AGENT = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36" }
+    companion object {
+        const val USER_AGENT = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+        fun acceptsPlayerDestination(url: String): Boolean = PlayerDestination.accepts(url)
+        /** Call from a worker thread. WebView does not expose a pinned DNS lookup. */
+        fun hasPublicPlayerAddress(url: String): Boolean = runCatching {
+            PlayerDestination.accepts(url) && java.net.InetAddress.getAllByName(java.net.URI(url).host)
+                .let { it.isNotEmpty() && it.all(PlayerDestination::isPublic) }
+        }.getOrDefault(false)
+    }
 }

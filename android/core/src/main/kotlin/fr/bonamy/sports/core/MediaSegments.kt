@@ -13,6 +13,27 @@ object MediaSegments {
     private const val LIMIT = 32 * 1024 * 1024
     private val png = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
     fun isPng(bytes: ByteArray): Boolean = bytes.size >= 8 && png.indices.all { bytes[it] == png[it] }
+    private val webpPrefix = byteArrayOf(47, 0, 0, 0, 16, 7, 16, 17, 17, -120, -120, -2, 7)
+    private fun tag(bytes: ByteArray, offset: Int, value: String) =
+        value.indices.all { bytes.getOrNull(offset + it)?.toInt() == value[it].code }
+    private fun isWrappedWebp(bytes: ByteArray) = tag(bytes, 0, "RIFF") && tag(bytes, 8, "WEBPVP8L") &&
+        webpPrefix.indices.all { bytes.getOrNull(20 + it) == webpPrefix[it] }
+    fun isWrapped(bytes: ByteArray) = isPng(bytes) || isWrappedWebp(bytes)
+
+    private fun unwrapWebp(bytes: ByteArray): ByteArray {
+        fun littleEndian(offset: Int) = (0..3).fold(0L) { n, i ->
+            n or ((bytes[offset + i].toLong() and 255) shl (i * 8))
+        }
+        val chunkSize = littleEndian(16)
+        val end = 20 + chunkSize
+        if (bytes.size > LIMIT || littleEndian(4) != bytes.size.toLong() - 8 ||
+            end + (chunkSize and 1) != bytes.size.toLong() ||
+            (chunkSize and 1) == 1L && bytes.last() != 0.toByte()) invalid()
+        val length = end.toInt() - 33
+        if (length < 3 * 188 || length % 188 != 0) invalid()
+        for (offset in 33 until end.toInt() step 188) if (bytes[offset] != 0x47.toByte()) invalid()
+        return bytes.copyOfRange(33, end.toInt())
+    }
     private fun invalid(): Nothing = throw IOException("Unsupported media segment")
     private fun unsigned(bytes: ByteArray, offset: Int): Long =
         (0..3).fold(0L) { value, i -> (value shl 8) or (bytes[offset + i].toLong() and 255) }
@@ -33,6 +54,7 @@ object MediaSegments {
     /** Decode the TIKTIKPX envelope without image APIs altering its RGB values. */
     fun decode(bytes: ByteArray): ByteArray {
         checkCancelled()
+        if (isWrappedWebp(bytes)) return unwrapWebp(bytes)
         if (!isPng(bytes)) return bytes
         if (bytes.size > LIMIT) invalid()
         var width = 0; var height = 0; var bpp = 0; var offset = 8; var ended = false

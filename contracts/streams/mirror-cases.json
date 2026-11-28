@@ -1,0 +1,49 @@
+{
+  "cases": [
+    {
+      "name": "explicit same-stream CDN retries",
+      "html": "const feeds=[\"https://first.test/live/channel.m3u8?token=fixture\", \"https://second.test/live/channel.m3u8?token=fixture\"]; let selected=0; function current(){return feeds[selected];} function nextSource(reason=\"error\"){if(selected>=feeds.length-1)return;selected++;const url=current();player.load([{file:url,type:\"hls\"}]);} player.setup({file:current(),type:\"hls\"});",
+      "expected": [
+        "https://first.test/live/channel.m3u8?token=fixture",
+        "https://second.test/live/channel.m3u8?token=fixture"
+      ]
+    },
+    {
+      "name": "different media path stays selected",
+      "html": "const feeds=[\"https://first.test/live/channel.m3u8?token=fixture\", \"https://second.test/live/other.m3u8?token=fixture\"]; let selected=0; function current(){return feeds[selected];} function nextSource(reason=\"error\"){if(selected>=feeds.length-1)return;selected++;const url=current();player.load([{file:url,type:\"hls\"}]);} player.setup({file:current(),type:\"hls\"});",
+      "expected": [
+        "https://first.test/live/channel.m3u8?token=fixture"
+      ]
+    },
+    {
+      "name": "different token stays selected",
+      "html": "const feeds=[\"https://first.test/live/channel.m3u8?token=fixture\", \"https://second.test/live/channel.m3u8?token=other\"]; let selected=0; function current(){return feeds[selected];} function nextSource(reason=\"error\"){if(selected>=feeds.length-1)return;selected++;const url=current();player.load([{file:url,type:\"hls\"}]);} player.setup({file:current(),type:\"hls\"});",
+      "expected": [
+        "https://first.test/live/channel.m3u8?token=fixture"
+      ]
+    },
+    {
+      "name": "no published retry stays selected",
+      "html": "const feeds=[\"https://first.test/live/channel.m3u8?token=fixture\", \"https://second.test/live/channel.m3u8?token=fixture\"]; let selected=0; function current(){return feeds[selected];}  player.setup({file:current(),type:\"hls\"});",
+      "expected": [
+        "https://first.test/live/channel.m3u8?token=fixture"
+      ]
+    },
+    {
+      "name": "explicit array index never retries",
+      "html": "const feeds=[\"https://first.test/live/channel.m3u8?token=fixture\", \"https://second.test/live/channel.m3u8?token=fixture\"]; let selected=0; function current(){return feeds[selected];} function nextSource(reason=\"error\"){if(selected>=feeds.length-1)return;selected++;const url=current();player.load([{file:url,type:\"hls\"}]);} player.setup({file:feeds[0],type:\"hls\"});",
+      "expected": [
+        "https://first.test/live/channel.m3u8?token=fixture"
+      ]
+    },
+    {
+      "name": "signed CDN mirror exposes expiry",
+      "html": "const feeds=[\"https://first.test/live/channel.m3u8?st=fixture&e=2000000000\", \"https://second.test/live/channel.m3u8?st=fixture&e=2000000000\"]; let selected=0; function current(){return feeds[selected];} function nextSource(reason=\"error\"){if(selected>=feeds.length-1)return;selected++;const url=current();player.load([{file:url,type:\"hls\"}]);} player.setup({file:current(),type:\"hls\"});",
+      "expected": [
+        "https://first.test/live/channel.m3u8?st=fixture&e=2000000000",
+        "https://second.test/live/channel.m3u8?st=fixture&e=2000000000"
+      ],
+      "expiry": 2000000000000
+    }
+  ]
+}

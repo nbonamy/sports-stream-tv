@@ -1,6 +1,7 @@
 package fr.bonamy.sports
 
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 
@@ -23,5 +24,14 @@ internal object LivePlayback {
         if (state(player) != LiveState.BEHIND) return
         player.seekToDefaultPosition()
         player.play()
+    }
+
+    fun recoverBehindLiveWindow(player: Player, errorCode: Int, onRecovery: () -> Unit): Boolean {
+        if (errorCode != PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW ||
+            !player.isCommandAvailable(Player.COMMAND_SEEK_TO_DEFAULT_POSITION)) return false
+        onRecovery()
+        player.seekToDefaultPosition()
+        player.prepare()
+        return true
     }
 }

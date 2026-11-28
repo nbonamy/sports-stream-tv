@@ -4,6 +4,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import Hls from "hls.js";
 import type { Channel, StreamLink } from "@sports/core/model";
 import { mediaLoader } from "./media-loader";
+import type { dashPlayer } from "./dash-player";
 import Chevron from "./Chevron.vue";
 import Orbit from "./Orbit.vue";
 
@@ -27,6 +28,7 @@ const live = ref(false);
 const volume = ref(1);
 const muted = ref(false);
 let hls: Hls | undefined;
+let dash: ReturnType<typeof dashPlayer> | undefined;
 let token: string | undefined;
 let resolveId: string | undefined;
 let generation = 0;
@@ -66,8 +68,12 @@ function capture() {
 function detach() {
   hls?.destroy();
   hls = undefined;
+  const previous = dash;
+  dash = undefined;
+  const destroyed = previous?.destroy();
   if (token) api.release(token);
   token = undefined;
+  return destroyed;
 }
 async function connect(retain = false, preservePause = false) {
   const current = ++generation;
@@ -81,12 +87,14 @@ async function connect(retain = false, preservePause = false) {
     snapshot.value = "";
     frame.value = false;
   }
-  detach();
+  const detached = detach();
   mode.value = "connecting";
   live.value = false;
   reveal();
   const id = (resolveId = crypto.randomUUID());
   try {
+    await detached;
+    if (disposed || current !== generation) return;
     const resolved = await api.resolve(
       { label: selection.label, url: selection.url },
       id,
@@ -97,6 +105,21 @@ async function connect(retain = false, preservePause = false) {
     }
     resolveId = undefined;
     token = resolved.token;
+    if (resolved.format === "dash") {
+      const { dashPlayer } = await import("./dash-player");
+      if (disposed || current !== generation) return;
+      const active = dashPlayer(api, resolved, () => { if (current === generation) recover(); });
+      dash = active;
+      stallTimer = setTimeout(recover, 25_000);
+      await active.load(video.value!);
+      if (disposed || current !== generation) return;
+      live.value = active.live;
+      updateLive();
+      if (!preservePause) void video.value?.play().catch(() => { mode.value = "paused"; reveal(); });
+      else { mode.value = "paused"; reveal(); }
+      if (resolved.expiresAt) renewalTimer = setTimeout(() => void connect(true, mode.value === "paused"), Math.max(15_000, resolved.expiresAt - Date.now() - 60_000));
+      return;
+    }
     if (!Hls.isSupported()) {
       await showUnavailable();
       return;
@@ -137,11 +160,12 @@ async function connect(retain = false, preservePause = false) {
   } catch {
     if (!disposed && current === generation) {
       resolveId = undefined;
-      await showUnavailable();
+      if (retain) recover(preservePause);
+      else await showUnavailable();
     }
   }
 }
-function recover() {
+function recover(preservePause = false) {
   if (disposed || mode.value === "unavailable") return;
   clearTimeout(stallTimer);
   capture();
@@ -152,7 +176,7 @@ function recover() {
     return;
   }
   clearTimeout(retryTimer);
-  retryTimer = setTimeout(() => void connect(true), ++attempts * 3000);
+  retryTimer = setTimeout(() => void connect(true, preservePause), ++attempts * 3000);
 }
 function ready() {
   frame.value = true;
@@ -204,7 +228,7 @@ function paused() {
 }
 function updateLive() {
   const v = video.value,
-    target = hls?.liveSyncPosition;
+    target = dash?.liveSyncPosition ?? hls?.liveSyncPosition;
   behind.value =
     !!v &&
     !!live.value &&
@@ -213,7 +237,7 @@ function updateLive() {
     (v.paused || target - v.currentTime > 5);
 }
 function goLive() {
-  const target = hls?.liveSyncPosition;
+  const target = dash?.liveSyncPosition ?? hls?.liveSyncPosition;
   if (!video.value || target === null || target === undefined) return;
   video.value.currentTime = target;
   void video.value.play().catch(() => {});

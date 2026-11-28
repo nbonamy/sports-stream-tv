@@ -2,6 +2,24 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 import { createTransport, type NativeTransport } from "../src/transport";
 const url = "https://cdn.example.test/live.ts";
+test("mobile form requests preserve method, encoded body, and cancellation", async () => {
+  let called = false;
+  const request = createTransport({
+    async request(options) {
+      called = true;
+      assert.equal(options.method, "POST");
+      assert.equal(options.body, "payload=fixture%2Bdata");
+      assert.equal(options.headers["Content-Type"], "application/x-www-form-urlencoded");
+      return { url, status: 200, data: "AA==" };
+    },
+    async cancel() {},
+  });
+  await request(url, { "Content-Type": "application/x-www-form-urlencoded" }, undefined, undefined, { method: "POST", body: "payload=fixture%2Bdata" });
+  assert.ok(called);
+  called = false;
+  await assert.rejects(request(url, {}, undefined, undefined, { method: "POST", body: "x".repeat(65537) }), /Invalid player request/);
+  assert.equal(called, false);
+});
 test("mobile bridge preserves binary bytes and headers", async () => {
   const request = createTransport({
     async request(options) {

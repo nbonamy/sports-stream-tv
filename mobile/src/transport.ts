@@ -8,14 +8,18 @@ export interface NativeTransport {
     url: string;
     headers: Record<string, string>;
     limit: number;
-  }): Promise<{ url: string; data: string; status: number }>;
+    method?: "POST";
+    body?: string;
+    encoding?: "base64";
+  }): Promise<{ url: string; data: string; status: number; island?: string }>;
   cancel(options: { id: string }): Promise<void>;
 }
 const native = registerPlugin<NativeTransport>("SportsHttp");
 export function createTransport(bridge: NativeTransport): Transport {
-  return async (value, headers = {}, signal, limit = 2 * 1024 * 1024) => {
+  return async (value, headers = {}, signal, limit = 2 * 1024 * 1024, form) => {
     const url = destination(value).href;
     signal?.throwIfAborted();
+    if (form && (form.method !== "POST" || typeof form.body !== "string" || new TextEncoder().encode(form.body).length > 65536)) throw new Error("Invalid player request");
     const id = crypto.randomUUID();
     const cancel = () => {
       void bridge.cancel({ id }).catch(() => {});
@@ -27,6 +31,7 @@ export function createTransport(bridge: NativeTransport): Transport {
         url,
         headers: { "User-Agent": USER_AGENT, ...headers },
         limit,
+        ...form,
       });
       signal?.throwIfAborted();
       destination(response.url);
@@ -36,7 +41,7 @@ export function createTransport(bridge: NativeTransport): Transport {
         throw new Error("Response too large");
       const data = Uint8Array.from(atob(response.data), (c) => c.charCodeAt(0));
       if (data.length > limit) throw new Error("Response too large");
-      return { url: response.url, status: response.status, data };
+      return { url: response.url, status: response.status, data, ...(response.island ? { island: response.island } : {}) };
     } finally {
       signal?.removeEventListener("abort", cancel);
     }

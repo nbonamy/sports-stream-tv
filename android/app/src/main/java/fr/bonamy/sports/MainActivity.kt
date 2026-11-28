@@ -10,15 +10,11 @@ import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.lifecycle.lifecycleScope
-import androidx.media3.common.MediaItem
 import androidx.media3.common.C
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.ui.PlayerView
 import fr.bonamy.sports.core.*
 import kotlinx.coroutines.*
@@ -575,15 +571,34 @@ class MainActivity : ComponentActivity() {
         updateStreamControls()
         resolveJob = lifecycleScope.launch {
             try {
-                val stream = withContext(Dispatchers.IO) { resolver.resolve(link) }
+                val stream = try { withContext(Dispatchers.IO) { resolver.resolve(link) } }
+                    catch (e: SourceUnavailable) {
+                        val target = e.browserPlayer ?: throw e
+                        BrowserStreamResolver.resolve(this@MainActivity, target) ?: throw e
+                    }
                 ensureActive()
                 if (screen != Screen.PLAYER) return@launch
-                val httpFactory = DefaultHttpDataSource.Factory().setUserAgent(PageClient.USER_AGENT)
-                    .setDefaultRequestProperties(stream.headers).setConnectTimeoutMs(12_000).setReadTimeoutMs(15_000)
-                val media = HlsMediaSource.Factory(SegmentDataSource.factory(httpFactory)).createMediaSource(
-                    MediaItem.Builder().setUri(stream.url).setMimeType(MimeTypes.APPLICATION_M3U8).build())
+                val media = PlaybackSource.create(stream)
                 val activePlayer = player ?: ExoPlayer.Builder(this@MainActivity).build().also {
                     player = it; playerView?.player = it
+                    it.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+                        override fun onLoadError(
+                            eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                            loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo,
+                            mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData,
+                            error: java.io.IOException,
+                            wasCanceled: Boolean,
+                        ) {
+                            val response = error as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException ?: return
+                            val kind = when (mediaLoadData.dataType) {
+                                C.DATA_TYPE_MANIFEST -> "manifest"
+                                C.DATA_TYPE_MEDIA -> "media"
+                                C.DATA_TYPE_DRM -> "DRM"
+                                else -> "auxiliary"
+                            }
+                            android.util.Log.d("SportsPlayer", "HTTP ${response.responseCode} loading $kind at ${loadEventInfo.uri.host}")
+                        }
+                    })
                     it.addListener(object : Player.Listener {
                         override fun onEvents(player: Player, events: Player.Events) {
                             playerChrome?.setLiveState(LivePlayback.state(player))
@@ -603,7 +618,18 @@ class MainActivity : ComponentActivity() {
                             if (isPlaying) stableJob = lifecycleScope.launch { delay(30_000); retries = 0 }
                         }
                         override fun onPlayerError(error: PlaybackException) {
-                            android.util.Log.w("SportsPlayer", error.errorCodeName); recover()
+                            val httpError = generateSequence(error.cause) { it.cause }
+                                .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
+                                .firstOrNull()
+                            val details = httpError?.let { " HTTP ${it.responseCode} at ${it.dataSpec.uri.host}" }.orEmpty()
+                            android.util.Log.w("SportsPlayer", error.errorCodeName + details)
+                            val restarted = screen == Screen.PLAYER && retries == 0 &&
+                                LivePlayback.recoverBehindLiveWindow(it, error.errorCode) {
+                                    retries++
+                                    awaitingVideoFrame = true
+                                    showReconnecting()
+                                }
+                            if (!restarted) recover(preservePause = !it.playWhenReady)
                         }
                     })
                     liveStatusJob?.cancel()
@@ -622,12 +648,15 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             } catch (e: CancellationException) { throw e }
-            catch (_: SourceUnavailable) { playerChrome?.showUnavailable(overVideo = hasVideoFrame) }
-            catch (_: Exception) { recover() }
+            catch (_: SourceUnavailable) {
+                if (retainVideo) recover(preservePause)
+                else playerChrome?.showUnavailable(overVideo = hasVideoFrame)
+            }
+            catch (_: Exception) { recover(preservePause) }
         }
     }
 
-    private fun recover() {
+    private fun recover(preservePause: Boolean = false) {
         if (screen != Screen.PLAYER || recoveryJob?.isActive == true) return
         renewalJob?.cancel(); retries++
         if (retries > 3) {
@@ -635,7 +664,10 @@ class MainActivity : ComponentActivity() {
             return
         }
         showReconnecting()
-        recoveryJob = lifecycleScope.launch { delay(retries * 3000L); resolveAndPlay(retainVideo = true) }
+        recoveryJob = lifecycleScope.launch {
+            delay(retries * 3000L)
+            resolveAndPlay(retainVideo = true, preservePause = preservePause)
+        }
     }
 
     private fun stopPlayback() {

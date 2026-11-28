@@ -3,13 +3,21 @@ package fr.bonamy.sports.core
 import com.google.gson.JsonParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.Jsoup
 import java.net.URI
 
 /** A fresh playlist and the request context required for playlists, keys and media segments. */
-data class ResolvedStream(val url: String, val headers: Map<String, String>, val expiresAtMillis: Long?)
+data class ResolvedStream(val url: String, val headers: Map<String, String>, val expiresAtMillis: Long?,
+    val format: String = "hls", val clearKeys: Map<String, String> = emptyMap())
 
 object PlayerPageParser {
+    internal fun tokenLifetimeSeconds(html: String, playlist: String): Long? =
+        Regex("""\bstreamUrl\s*:\s*(['"])(https?[^'"\s]+)\1\s*,\s*channelSlug\s*:\s*(['"])[A-Za-z0-9_-]{1,128}\3\s*,\s*tokenExpiresIn\s*:\s*(\d{1,5})\s*[,}]""")
+            .findAll(html)
+            .firstOrNull { it.groupValues[2].replace("\\/", "/").replace("&amp;", "&") == playlist }
+            ?.groupValues?.get(4)?.toLongOrNull()?.takeIf { it in 1..86400 }
+
     fun playlist(html: String): String? {
         BarecropConfigParser.playlist(html)?.takeIf { isHls(it) }?.let { return it }
         IndexedPlaylistParser.parse(html)?.takeIf { isHls(it) }?.let { return it }
@@ -55,7 +63,7 @@ object PlayerPageParser {
             }
             if (isHls(value)) return value
         }
-        val direct = Regex("""(?:source|file|src)\s*[:=]\s*['"](https?[^'"\s]+)['"]""")
+        val direct = Regex("""\b(?:source|file|src|streamUrl)\s*[:=]\s*['"](https?[^'"\s]+)['"]""")
             .findAll(html).map { it.groupValues[1].replace("\\/", "/").replace("&amp;", "&") }
             .firstOrNull { isHls(it) }
         if (direct != null) return direct
@@ -75,6 +83,31 @@ object PlayerPageParser {
         require(values.size() <= 128 && values.all { it.isJsonPrimitive && it.asJsonPrimitive.isString })
         if (index in 0 until values.size()) values[index].asString.takeIf { isHls(it) } else null
     }.getOrNull()
+
+    /** Follow an explicit same-media CDN retry, never another numbered feed. */
+    fun playlists(html: String): List<String> {
+        val initial = playlist(html) ?: return emptyList()
+        for (source in Regex("""\b(?:source|file|src)\s*:\s*([A-Za-z_$][\w$]*)\(\s*\)\s*[,}]""").findAll(html)) {
+            val getter = Regex("""\bfunction\s+${Regex.escape(source.groupValues[1])}\(\s*\)\s*\{\s*return\s+([A-Za-z_$][\w$]*)\[\s*([A-Za-z_$][\w$]*)\s*\]\s*;?\s*\}""").find(html) ?: continue
+            val array = Regex.escape(getter.groupValues[1]); val index = Regex.escape(getter.groupValues[2])
+            val start = Regex("""\b(?:var|let|const)\s+$index\s*=\s*(\d{1,4})\s*;""").find(html)?.groupValues?.get(1)?.toInt() ?: continue
+            val retry = Regex("""\b$index\+\+\s*;\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*${Regex.escape(source.groupValues[1])}\(\s*\)\s*;""").find(html) ?: continue
+            if (!Regex("""\b$index\s*>=\s*$array\.length\s*-\s*1""").containsMatchIn(html) ||
+                !Regex("""\.load\(\s*\[\s*\{\s*file\s*:\s*${Regex.escape(retry.groupValues[1])}\s*,\s*type\s*:\s*['"]hls['"]""").containsMatchIn(html)) continue
+            val mirrors = runCatching {
+                val literal = Regex("""\b(?:var|let|const)\s+$array\s*=\s*(\[[^\]]{0,65536}\])\s*;""").find(html)?.groupValues?.get(1) ?: return@runCatching null
+                val values = JsonParser.parseString(literal).asJsonArray
+                require(values.size() <= 128 && values.all { it.isJsonPrimitive && it.asJsonPrimitive.isString && isHls(it.asString) })
+                val urls = values.map { it.asString }
+                require(urls.getOrNull(start) == initial)
+                val first = URI(initial)
+                require(urls.all { URI(it).let { u -> u.rawPath == first.rawPath && u.rawQuery == first.rawQuery && u.port == first.port && u.rawFragment == first.rawFragment } })
+                urls.drop(start).take(4).distinct()
+            }.getOrNull()
+            if (mirrors != null) return mirrors
+        }
+        return listOf(initial)
+    }
 
     private fun decodeArray(json: String): String? = runCatching {
         JsonParser.parseString(json).asJsonArray.joinToString("") {
@@ -155,24 +188,45 @@ class StreamResolver(private val http: PageClient = PageClient(), private val tr
         if (depth > 6 || visited.size >= 12 || !visited.add(url)) return null
         try {
             trace("Reading ${URI(url).host}")
+            val requestedAt = System.currentTimeMillis()
             val page = http.getPlayerPage(url, mapOf("Referer" to parent))
+            FormPlayer.resolve(page.body, page.url, http)?.let { return it }
+            PortalPlayer.resolve(page.body, page.url, http)?.let { return it }
             SessionPlayer.resolve(page.body, page.url, http)?.let { return it }
-            val playlist = PlayerPageParser.playlist(page.body)
-            if (playlist != null) {
+            for (playlist in PlayerPageParser.playlists(page.body)) {
                 val origin = URI(page.url).let { "${it.scheme}://${it.rawAuthority}" }
                 val headers = mapOf("Referer" to "$origin/", "Origin" to origin, "User-Agent" to PageClient.USER_AGENT)
-                trace("Checking HLS at ${URI(playlist).host}")
-                val manifest = http.getPlayerPage(playlist, headers)
+                val host = URI(playlist).host
+                trace("Checking HLS at $host")
+                val manifest = try { http.getPlayerPage(playlist, headers) }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        trace("HLS at $host: ${if (e is SourceUnavailable) e.message else e.javaClass.simpleName}")
+                        continue
+                    }
                 if (manifest.body.trimStart().startsWith("#EXTM3U")) {
-                    val expiry = Regex("""[?&]expires=(\d+)""").find(playlist)?.groupValues?.get(1)?.toLongOrNull()?.times(1000)
-                    return ResolvedStream(playlist, headers, expiry)
+                    val query = playlist.toHttpUrl()
+                    val expiry = (query.queryParameter("expires")
+                        ?: query.queryParameter("e")?.takeIf { !query.queryParameter("st").isNullOrEmpty() })
+                        ?.takeIf { it.matches(Regex("[0-9]{1,12}")) }?.toLong()?.times(1000)
+                    val relativeExpiry = if (expiry == null && !query.queryParameter("token").isNullOrEmpty()) {
+                        PlayerPageParser.tokenLifetimeSeconds(page.body, playlist)?.let { requestedAt + it * 1000 }
+                    } else null
+                    return ResolvedStream(playlist, headers, expiry ?: relativeExpiry)
                 }
+                trace("HLS at $host: response was not an HLS manifest")
+            }
+            BrowserPlayer.parse(page.body, page.url, parent)?.let {
+                throw SourceUnavailable("This source requires browser verification.", it)
             }
             for (next in PlayerPageParser.nextPages(page.body, page.url)) {
                 walk(next, page.url, visited, depth + 1)?.let { return it }
             }
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { trace("${URI(url).host}: ${if (e is SourceUnavailable) e.message else e.javaClass.simpleName}") }
+        catch (e: Exception) {
+            if (e is SourceUnavailable && e.browserPlayer != null) throw e
+            trace("${URI(url).host}: ${if (e is SourceUnavailable) e.message else e.javaClass.simpleName}")
+        }
         return null
     }
 }

@@ -20,11 +20,25 @@ public final class SportsHttpPlugin: CAPPlugin, CAPBridgedPlugin {
               let headers = call.getObject("headers") as? [String: String] else {
             call.reject("Invalid request"); return
         }
+        let method = call.getString("method") ?? "GET"
+        let form = call.getString("body")
+        guard (method == "GET" && form == nil) || (method == "POST" && form != nil && form!.utf8.count <= 65536) else {
+            call.reject("Invalid request"); return
+        }
+        let requestBody: Data?
+        if call.getString("encoding") == "base64" {
+            guard let form, let decoded = Data(base64Encoded: form) else {
+                call.reject("Invalid request"); return
+            }
+            requestBody = decoded
+        } else {
+            requestBody = form?.data(using: .utf8)
+        }
         queue.async {
             guard self.requests[id] == nil, self.requests.count < 64 else {
             call.reject("Invalid request"); return
             }
-            let request = SportsRequest(url: url, headers: headers, limit: limit, queue: self.queue) { result in
+            let request = SportsRequest(url: url, headers: headers, limit: limit, method: method, form: requestBody, queue: self.queue) { result in
                 self.requests.removeValue(forKey: id)
                 switch result {
                 case .success(let response): call.resolve(response)
@@ -48,6 +62,8 @@ private final class SportsRequest: NSObject, URLSessionDataDelegate, @unchecked 
     private let url: URL
     private let headers: [String: String]
     private let limit: Int
+    private let method: String
+    private let form: Data?
     private let queue: DispatchQueue
     private var finish: ((Result<[String: Any], Error>) -> Void)?
     private var session: URLSession?
@@ -57,10 +73,12 @@ private final class SportsRequest: NSObject, URLSessionDataDelegate, @unchecked 
     private var redirects = 0
     private var finalURL: URL?
     private var status = 0
+    private var island: String?
     private var failed = false
-    init(url: URL, headers: [String: String], limit: Int, queue: DispatchQueue,
+    init(url: URL, headers: [String: String], limit: Int, method: String, form: Data?, queue: DispatchQueue,
          finish: @escaping (Result<[String: Any], Error>) -> Void) {
         self.url = url; self.headers = headers; self.limit = limit; self.queue = queue; self.finish = finish
+        self.method = method; self.form = form
     }
     func start() {
         guard Self.publicURL(url) else { complete(false); return }
@@ -76,6 +94,8 @@ private final class SportsRequest: NSObject, URLSessionDataDelegate, @unchecked 
         self.session = session
         var request = URLRequest(url: url)
         request.allHTTPHeaderFields = headers
+        request.httpMethod = method
+        request.httpBody = form
         task = session.dataTask(with: request)
         let deadline = DispatchWorkItem { [weak self] in self?.cancel() }
         self.deadline = deadline
@@ -90,7 +110,9 @@ private final class SportsRequest: NSObject, URLSessionDataDelegate, @unchecked 
         session?.invalidateAndCancel()
         session = nil
         if success, let finalURL = finalURL {
-            finish(.success(["url": finalURL.absoluteString, "status": status, "data": body.base64EncodedString()]))
+            var response: [String: Any] = ["url": finalURL.absoluteString, "status": status, "data": body.base64EncodedString()]
+            response["island"] = island
+            finish(.success(response))
         } else { finish(.failure(URLError(.cannotLoadFromNetwork))) }
         body.removeAll()
     }
@@ -112,6 +134,7 @@ private final class SportsRequest: NSObject, URLSessionDataDelegate, @unchecked 
             failed = true; completionHandler(.cancel); return
         }
         finalURL = http.url; status = http.statusCode
+        island = http.value(forHTTPHeaderField: "island")
         completionHandler(.allow)
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {

@@ -1,8 +1,10 @@
+import { resolvePortalPlayer } from "./portal-player";
 import { load } from "cheerio";
 import { destination } from "./destination";
 import type { PageClient } from "./transport";
-import { playlist } from "./decoders";
+import { playlists, tokenLifetimeSeconds } from "./decoders";
 import { sessionEmbed, resolveSessionPlayer } from "./session-player";
+import { resolveFormPlayer } from "./form-player";
 import { PROVIDER_BASE, USER_AGENT } from "./provider";
 import type { Channel, StreamLink } from "./model";
 
@@ -10,6 +12,8 @@ export interface ResolvedStream {
   url: string;
   headers: Record<string, string>;
   expiresAt: number | null;
+  format?: "hls" | "dash";
+  clearKeys?: Record<string, string>;
 }
 const accepted = (url: string) => {
   try {
@@ -176,26 +180,36 @@ export async function resolve(
     if (depth > 6 || visited.size >= 12 || visited.has(url)) return null;
     visited.add(url);
     try {
+      const requestedAt = Date.now();
       const p = await client(url, { Referer: parent }, scoped);
+      const form = await resolveFormPlayer(p.body, p.url, client, scoped);
+      if (form) return form;
+      const portal = await resolvePortalPlayer(p.body, p.url, client, scoped);
+      if (portal) return portal;
       const session = await resolveSessionPlayer(p.body, p.url, client, scoped);
       if (session) return session;
-      const media = playlist(p.body);
-      if (media) {
+      for (const media of playlists(p.body)) {
         const origin = new URL(p.url).origin;
         const headers = {
           Referer: origin + "/",
           Origin: origin,
           "User-Agent": USER_AGENT,
         };
-        const manifest = await client(media, headers, scoped);
-        if (manifest.body.trimStart().startsWith("#EXTM3U")) {
-          const expiry = new URL(media).searchParams.get("expires");
+        try {
+          const manifest = await client(media, headers, scoped);
+          if (!manifest.body.trimStart().startsWith("#EXTM3U")) continue;
+          const query = new URL(media).searchParams;
+          const expiry = query.get("expires") ?? (query.get("st") ? query.get("e") : null);
+          const absoluteExpiry = expiry && /^\d{1,12}$/.test(expiry) ? +expiry * 1000 : null;
+          const lifetime = absoluteExpiry === null && query.get("token")
+            ? tokenLifetimeSeconds(p.body, media)
+            : null;
           return {
             url: media,
             headers,
-            expiresAt: expiry && /^\d+$/.test(expiry) ? +expiry * 1000 : null,
+            expiresAt: absoluteExpiry ?? (lifetime === null ? null : requestedAt + lifetime * 1000),
           };
-        }
+        } catch { scoped.throwIfAborted(); }
       }
       for (const next of nextPages(p.body, p.url)) {
         const result = await walk(next, p.url, depth + 1);

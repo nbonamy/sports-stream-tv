@@ -84,7 +84,8 @@ export function createSportsService(
         if (playback.size >= 4) release(playback.keys().next().value!);
         const token = randomUUID();
         playback.set(token, resolved);
-        return { token, url: resolved.url, expiresAt: resolved.expiresAt };
+        return { token, url: resolved.url, expiresAt: resolved.expiresAt,
+          ...(resolved.format ? { format: resolved.format, clearKeys: resolved.clearKeys } : {}) };
       });
     },
     media: (token, url, id, range) => {

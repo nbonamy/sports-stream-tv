@@ -5,24 +5,28 @@ import { pipeline } from "node:stream";
 import { destination, publicAddress } from "@sports/core/destination";
 export { destination, publicAddress } from "@sports/core/destination";
 import { USER_AGENT } from "@sports/core/provider";
+import type { FormRequest } from "@sports/core/transport";
 
 export interface Bytes {
   url: string;
   data: Buffer;
   status: number;
+  island?: string;
 }
 export async function request(
   value: string,
   headers: Record<string, string> = {},
   signal?: AbortSignal,
   limit = 2 * 1024 * 1024,
+  form?: FormRequest,
   redirects = 0,
 ): Promise<Bytes> {
   const url = destination(value);
   signal?.throwIfAborted();
   if (redirects > 5) throw new Error("Too many redirects");
+  if (form && (form.method !== "POST" || typeof form.body !== "string" || Buffer.byteLength(form.body) > 65536)) throw new Error("Invalid player request");
   return new Promise((resolve, reject) => {
-    const req = https.get(
+    const req = (form ? https.request : https.get)(
       url,
       {
         headers: {
@@ -31,6 +35,7 @@ export async function request(
           ...headers,
         },
         signal,
+        method: form?.method,
         timeout: 12_000,
         // Validate addresses in the actual connection lookup, preventing DNS rebinding.
         lookup: (hostname, options, callback) =>
@@ -55,7 +60,7 @@ export async function request(
         ) {
           res.resume();
           const next = new URL(res.headers.location, url).href;
-          request(next, headers, signal, limit, redirects + 1).then(
+          request(next, headers, signal, limit, status === 307 || status === 308 ? form : undefined, redirects + 1).then(
             resolve,
             reject,
           );
@@ -103,7 +108,7 @@ export async function request(
           chunks.push(chunk);
         });
         body.on("end", () =>
-          resolve({ url: url.href, data: Buffer.concat(chunks), status }),
+          resolve({ url: url.href, data: Buffer.concat(chunks), status, island: typeof res.headers.island === "string" ? res.headers.island : undefined }),
         );
         body.on("error", reject);
       },
@@ -115,13 +120,15 @@ export async function request(
     req.on("timeout", () => req.destroy(new Error("Request timed out")));
     req.on("close", () => clearTimeout(deadline));
     req.on("error", reject);
+    if (form) req.end(form.encoding === "base64" ? Buffer.from(form.body, "base64") : form.body);
   });
 }
 export async function page(
   url: string,
   headers: Record<string, string> = {},
   signal?: AbortSignal,
+  form?: FormRequest,
 ) {
-  const response = await request(url, headers, signal);
-  return { url: response.url, body: response.data.toString("utf8") };
+  const response = await request(url, headers, signal, undefined, form);
+  return { url: response.url, body: response.data.toString("utf8"), bytes: response.data, island: response.island };
 }

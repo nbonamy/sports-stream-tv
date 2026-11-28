@@ -11,6 +11,7 @@
     "check": "tsc --noEmit && npm test"
   },
   "dependencies": {
+    "@noble/ciphers": "^2.4.0",
     "cheerio": "^1.2.0",
     "ipaddr.js": "^2.5.0"
   }

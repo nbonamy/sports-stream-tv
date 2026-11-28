@@ -7,6 +7,11 @@
       "expectedUrl": "https://media.test/live/channel.m3u8?expires=2000000000"
     },
     {
+      "name": "HLS.js streamUrl property",
+      "html": "const config = {streamUrl: \"https://media.test/live/channel.m3u8\"}; hls.loadSource(config.streamUrl);",
+      "expectedUrl": "https://media.test/live/channel.m3u8"
+    },
+    {
       "name": "literal source variable",
       "html": "const playbackURL = \"https://media.test/live/channel.m3u8?expires=2000000000\"; new Player({source: playbackURL});",
       "expectedUrl": "https://media.test/live/channel.m3u8?expires=2000000000"

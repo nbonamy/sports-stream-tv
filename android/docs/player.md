@@ -7,11 +7,19 @@ For provider tracing and decoder support, read the shared
 
 The first stream starts while alternatives are discovered. Previous/next controls
 only appear when an alternative exists in that direction. Back returns to channels.
-Resolution failures (`SourceUnavailable`) go directly to the error state; Media3
-interruptions have bounded retries at 3/6/9 seconds. Retry requests a fresh resolution.
+Initial resolution failures (`SourceUnavailable`) go directly to the error state.
+Interrupted playback and resolution failures during reconnection use the bounded
+3/6/9-second retries. If Media3 falls behind the live window, its first retry
+seeks to the stream's default live position using the current source.
+Retry requests a fresh resolution.
 Malformed iframe URLs such as `https:///wiki.php` are rejected promptly.
 The retry budget resets after 30 seconds of continuous playback. Signed-URL renewal
 keeps a paused stream paused, and an ended stream goes to Retry.
+
+Media3 plays the video. For recognized HLS sources that require browser
+verification, a temporary hidden WebView loads the provider player and observes
+requests for the selected manifest. The resolver checks the manifest with the
+observed request headers and closes the WebView before handing off to Media3.
 
 After a rendered frame, buffering and same-stream retries use a translucent backdrop.
 Initial loading and explicit stream changes use an opaque backdrop. `PlayerView`

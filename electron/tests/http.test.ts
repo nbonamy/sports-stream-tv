@@ -10,6 +10,32 @@ import { PROVIDER_BASE, USER_AGENT } from "@sports/core/provider";
 
 afterEach(() => vi.restoreAllMocks());
 
+test("HTTP sends bounded form POST bodies and preserves 307 redirects", async () => {
+  const calls: { url: string; method?: string; body?: string }[] = [];
+  vi.spyOn(https, "request").mockImplementation(((url: URL, options: { method?: string }, callback: (res: PassThrough) => void) => {
+    const call = { url: url.href, method: options.method, body: "" };
+    calls.push(call);
+    const first = calls.length === 1;
+    const res = Object.assign(new PassThrough(), { statusCode: first ? 307 : 200, headers: first ? { location: "/player" } : {} });
+    const req = Object.assign(new EventEmitter(), {
+      end(body: string) {
+        call.body = body;
+        queueMicrotask(() => { callback(res); res.end(first ? "" : "player data"); req.emit("close"); });
+      },
+      destroy(error: Error) { res.destroy(error); return req; },
+    });
+    return req;
+  }) as unknown as typeof https.request);
+  const response = await request("https://player.test/form", { "Content-Type": "application/x-www-form-urlencoded" }, undefined, undefined, { method: "POST", body: "payload=fixture%2Bdata" });
+  assert.equal(response.data.toString(), "player data");
+  assert.deepEqual(calls, [
+    { url: "https://player.test/form", method: "POST", body: "payload=fixture%2Bdata" },
+    { url: "https://player.test/player", method: "POST", body: "payload=fixture%2Bdata" },
+  ]);
+  await assert.rejects(request("https://player.test/form", {}, undefined, undefined, { method: "POST", body: "x".repeat(65537) }), /Invalid player request/);
+  assert.equal(calls.length, 2);
+});
+
 function responses(replies: { body: Buffer; encoding?: string }[]) {
   const calls: { url: string; headers: Record<string, string> }[] = [];
   vi.spyOn(https, "get").mockImplementation(((

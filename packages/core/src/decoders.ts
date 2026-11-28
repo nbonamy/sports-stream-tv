@@ -184,7 +184,7 @@ export function playlist(html: string): string | null {
     }
   }
   for (const match of html.matchAll(
-    /(?:source|file|src)\s*[:=]\s*['"](https?[^'"\s]+)['"]/g,
+    /\b(?:source|file|src|streamUrl)\s*[:=]\s*['"](https?[^'"\s]+)['"]/g,
   )) {
     const value = unescapeUrl(match[1]);
     if (isHls(value)) return value;
@@ -197,6 +197,38 @@ export function playlist(html: string): string | null {
     ).exec(html);
     if (declaration && isHls(unescapeUrl(declaration[2])))
       return unescapeUrl(declaration[2]);
+  }
+  return null;
+}
+
+/** Retry published CDN mirrors of the same media, never different numbered feeds. */
+export function playlists(html: string): string[] {
+  const initial = playlist(html);
+  if (!initial) return [];
+  for (const source of html.matchAll(/\b(?:source|file|src)\s*:\s*([A-Za-z_$][\w$]*)\(\s*\)\s*[,}]/g)) {
+    const getter = new RegExp(`\\bfunction\\s+${escaped(source[1])}\\(\\s*\\)\\s*\\{\\s*return\\s+([A-Za-z_$][\\w$]*)\\[\\s*([A-Za-z_$][\\w$]*)\\s*\\]\\s*;?\\s*\\}`).exec(html);
+    if (!getter) continue;
+    const array = escaped(getter[1]), index = escaped(getter[2]);
+    const start = new RegExp(`\\b(?:var|let|const)\\s+${index}\\s*=\\s*(\\d{1,4})\\s*;`).exec(html);
+    const retry = new RegExp(`\\b${index}\\+\\+\\s*;\\s*(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*${escaped(source[1])}\\(\\s*\\)\\s*;`).exec(html);
+    if (!start || !retry || !new RegExp(`\\b${index}\\s*>=\\s*${array}\\.length\\s*-\\s*1`).test(html) || !new RegExp(`\\.load\\(\\s*\\[\\s*\\{\\s*file\\s*:\\s*${escaped(retry[1])}\\s*,\\s*type\\s*:\\s*['"]hls['"]`).test(html)) continue;
+    try {
+      const literal = new RegExp(`\\b(?:var|let|const)\\s+${array}\\s*=\\s*(\\[[^\\]]{0,65536}\\])\\s*;`).exec(html)?.[1];
+      const values: unknown = JSON.parse(literal ?? "");
+      if (!Array.isArray(values) || values.length > 128 || values.some(v => typeof v !== "string" || !isHls(v)) || values[+start[1]] !== initial) continue;
+      const first = new URL(initial);
+      if (values.some(v => { const u = new URL(v); return u.pathname !== first.pathname || u.search !== first.search || u.port !== first.port || u.hash !== first.hash; })) continue;
+      return [...new Set<string>(values.slice(+start[1], +start[1] + 4))];
+    } catch { /* Unknown configuration retains the explicitly selected source. */ }
+  }
+  return [initial];
+}
+export function tokenLifetimeSeconds(html: string, playlist: string): number | null {
+  const configs = html.matchAll(/\bstreamUrl\s*:\s*(['"])(https?[^'"\s]+)\1\s*,\s*channelSlug\s*:\s*(['"])[A-Za-z0-9_-]{1,128}\3\s*,\s*tokenExpiresIn\s*:\s*(\d{1,5})\s*[,}]/g);
+  for (const config of configs) {
+    if (unescapeUrl(config[2]) !== playlist) continue;
+    const lifetime = Number(config[4]);
+    return lifetime >= 1 && lifetime <= 86400 ? lifetime : null;
   }
   return null;
 }

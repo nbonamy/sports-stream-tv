@@ -19,7 +19,7 @@ class SegmentDataSource(private val upstream: DataSource) : DataSource by upstre
         buffered = ByteArray(0); position = 0; decoded = false
         try {
             val length = upstream.open(dataSpec)
-            val prefix = ByteArray(8)
+            val prefix = ByteArray(33)
             var size = 0
             while (size < prefix.size) {
                 val n = upstream.read(prefix, size, prefix.size - size)
@@ -27,8 +27,8 @@ class SegmentDataSource(private val upstream: DataSource) : DataSource by upstre
                 size += n
             }
             buffered = prefix.copyOf(size)
-            if (!MediaSegments.isPng(buffered)) return length
-            val bytes = ByteArrayOutputStream().apply { write(prefix) }
+            if (!MediaSegments.isWrapped(buffered)) return length
+            val bytes = ByteArrayOutputStream().apply { write(buffered) }
             val block = ByteArray(8192)
             while (true) {
                 val n = upstream.read(block, 0, block.size)

@@ -3,6 +3,8 @@ package fr.bonamy.sports.core
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.jsoup.Jsoup
+import org.jsoup.parser.Parser
 import java.net.URI
 import java.util.concurrent.TimeUnit
 
@@ -28,19 +30,33 @@ fun main(args: Array<String>) = runBlocking {
             ?: Channel("Tennis Channel", listOf(StreamLink("Stream 1", SportsRepository.BASE + "tennis-channel/")))
         val options = resolver.streams(channel)
         println("${channel.name}: ${options.size} selectable streams")
+        val selection = args.getOrNull(1)?.let { number ->
+            options.getOrNull((number.toIntOrNull() ?: 0) - 1)
+                ?: error("Stream number must be between 1 and ${options.size}")
+        }
         var playable = false
-        for (option in options) {
-            val stream = try { resolver.resolve(option) } catch (_: SourceUnavailable) {
-                println("${option.label}: unavailable"); continue
+        for (option in selection?.let(::listOf) ?: options) {
+            val stream = try { resolver.resolve(option) } catch (error: SourceUnavailable) {
+                val reason = if (error.browserPlayer != null) "browser verification required" else "unavailable"
+                println("${option.label}: $reason")
+                continue
             }
-            var manifest = http.get(stream.url, stream.headers)
+            var manifest = http.getPlayerPage(stream.url, stream.headers)
+            if (stream.format == "dash") {
+                val mpd = Jsoup.parse(manifest.body, "", Parser.xmlParser()).children().singleOrNull()
+                check(mpd?.tagName() == "MPD" && mpd.selectFirst("Period AdaptationSet") != null) {
+                    "Invalid DASH manifest"
+                }
+                println("${option.label}: valid DASH manifest; ClearKey configured=${stream.clearKeys.isNotEmpty()}")
+                return@runBlocking
+            }
             check(manifest.body.trimStart().startsWith("#EXTM3U"))
             println("${option.label}: valid HLS manifest; signed expiry present=${stream.expiresAtMillis != null}")
             var playlistDepth = 0
             while (manifest.body.contains("#EXT-X-STREAM-INF:")) {
                 check(playlistDepth++ < 4) { "Too many nested playlists" }
                 val variant = manifest.body.lineSequence().first { it.isNotBlank() && !it.startsWith("#") }
-                manifest = http.get(URI(manifest.url).resolve(variant).toString(), stream.headers)
+                manifest = http.getPlayerPage(URI(manifest.url).resolve(variant).toString(), stream.headers)
                 check(manifest.body.trimStart().startsWith("#EXTM3U"))
             }
             check(manifest.body.contains("#EXTINF:")) { "No media segments in playlist" }

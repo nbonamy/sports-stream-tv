@@ -1,0 +1,9 @@
+{
+  "pageUrl": "https://portal.test/embed/sports/fixture-match",
+  "html": "<div id=\"player\"></div><script>!function(){var a=location.protocol+\"//\"+location.host,e=document.createElement(\"script\"),t=new URLSearchParams(document.location.hash.split(\"#\").slice(1).join(\"&\")).get(\"player\")||\"jw\";e.setAttribute(\"src\",a+(\"clappr\"===t?\"/js/bundle.js\":\"/js/bundle-jw.js\")),document.body.appendChild(e)}()</script>",
+  "endpoint": "https://portal.test/fetch",
+  "requestBase64": "ChRzcG9ydHMvZml4dHVyZS1tYXRjaA==",
+  "responseBase64": "ClhYWFxaWDBoXVl+emBaaChjcFteXEssMFhMfVkzXU1nWXAmIWB5TzF9Rn5oJFl9LGwrb2IsIWApIVolWV4sTlleQm5ILH0zQkt9WzNMLEsse0ImbyxMflRUEgdmaXh0dXJl",
+  "key": "fixture-key-0123456789-abcdefghi",
+  "expectedUrl": "https://media.test/live/channel.m3u8"
+}

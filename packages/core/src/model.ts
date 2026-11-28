@@ -103,6 +103,8 @@ export interface Playback {
   token: string;
   url: string;
   expiresAt: number | null;
+  format?: "hls" | "dash";
+  clearKeys?: Record<string, string>;
 }
 export interface MediaResponse {
   url: string;
